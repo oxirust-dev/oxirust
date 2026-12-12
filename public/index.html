@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>OXIRUST Online</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #87CEEB; font-family: sans-serif; touch-action: none; }
+    canvas { display: block; }
+    #menu {
+      position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+      background: rgba(0,0,0,0.85); display: flex; flex-direction: column;
+      align-items: center; justify-content: center; color: white; z-index: 100;
+    }
+    input { padding: 12px; font-size: 18px; border-radius: 8px; border: none; margin-bottom: 15px; text-align: center; }
+    button { padding: 15px 40px; font-size: 20px; border-radius: 8px; border: none; background: #4CAF50; color: white; cursor: pointer; font-weight: bold; }
+    button:active { transform: scale(0.95); }
+  </style>
+</head>
+<body>
+  <div id="menu">
+    <h1>OXIRUST Online</h1>
+    <input type="text" id="nickname" placeholder="Введи нікнейм" maxlength="16">
+    <button id="play-btn">Грати</button>
+  </div>
+  
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="netcode.js"></script>
+  <script>
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87CEEB);
+    scene.fog = new THREE.Fog(0x87CEEB, 50, 200);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const light = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
+    scene.add(light);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+    dirLight.position.set(50, 100, 50);
+    scene.add(dirLight);
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(300, 300),
+      new THREE.MeshStandardMaterial({ color: 0x3a5a2a })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    scene.add(ground);
+
+    const otherPlayers = {};
+    const playerGeo = new THREE.BoxGeometry(0.6, 1.8, 0.6);
+    const playerMat = new THREE.MeshStandardMaterial({ color: 0xff3333 });
+
+    window.updateOtherPlayers = function(players) {
+      players.forEach(p => {
+        if (p.playerId === myId) return;
+        if (!otherPlayers[p.playerId]) {
+          const mesh = new THREE.Mesh(playerGeo, playerMat.clone());
+          scene.add(mesh);
+          otherPlayers[p.playerId] = mesh;
+        }
+        otherPlayers[p.playerId].userData.target = { x: p.x, z: p.z };
+      });
+    };
+
+    window.removeOtherPlayer = function(id) {
+      if (otherPlayers[id]) {
+        scene.remove(otherPlayers[id]);
+        delete otherPlayers[id];
+      }
+    };
+
+    window.startGame = function(initialPlayers) {
+      document.getElementById('menu').style.display = 'none';
+      window.updateOtherPlayers(initialPlayers);
+      camera.position.set(0, 1.65, 8);
+      camera.rotation.order = 'YXZ';
+
+      setInterval(() => {
+        sendMove(playerData.x, playerData.z);
+      }, 100);
+
+      animate();
+    };
+
+    const playerData = { x: 0, z: 8 };
+    let camYaw = 0, camPitch = 0;
+    let joy = { active: false, id: null, sx: 0, sy: 0, x: 0, y: 0, dx: 0, dy: 0 };
+    let look = { active: false, id: null, px: 0, py: 0 };
+
+    const canvas = renderer.domElement;
+    canvas.addEventListener('touchstart', e => {
+      for (const t of e.changedTouches) {
+        if (t.clientX < window.innerWidth / 2) {
+          if (!joy.active) { joy.active = true; joy.id = t.identifier; joy.sx = t.clientX; joy.sy = t.clientY; joy.x = t.clientX; joy.y = t.clientY; }
+        } else {
+          if (!look.active) { look.active = true; look.id = t.identifier; look.px = t.clientX; look.py = t.clientY; }
+        }
+      }
+      e.preventDefault();
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', e => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === joy.id && joy.active) {
+          const dx = t.clientX - joy.sx, dy = t.clientY - joy.sy;
+          const d = Math.hypot(dx, dy);
+          if (d > 0) {
+            const cl = Math.min(d, 60);
+            joy.x = joy.sx + (dx / d) * cl;
+            joy.y = joy.sy + (dy / d) * cl;
+            joy.dx = (dx / d) * (cl / 60);
+            joy.dy = (dy / d) * (cl / 60);
+          }
+        }
+        if (t.identifier === look.id && look.active) {
+          camYaw -= (t.clientX - look.px) * 0.005;
+          camPitch -= (t.clientY - look.py) * 0.005;
+          camPitch = Math.max(-1.5, Math.min(1.5, camPitch));
+          look.px = t.clientX; look.py = t.clientY;
+        }
+      }
+      e.preventDefault();
+    }, { passive: false });
+
+    canvas.addEventListener('touchend', e => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === joy.id) { joy.active = false; joy.dx = 0; joy.dy = 0; }
+        if (t.identifier === look.id) look.active = false;
+      }
+      e.preventDefault();
+    }, { passive: false });
+
+    const clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+
+      if (joy.active) {
+        const speed = 6;
+        const sin = Math.sin(camYaw), cos = Math.cos(camYaw);
+        const wx = joy.dx * cos + joy.dy * sin;
+        const wz = -joy.dx * sin + joy.dy * cos;
+        playerData.x += wx * speed * dt;
+        playerData.z += wz * speed * dt;
+      }
+
+      camera.position.set(playerData.x, 1.65, playerData.z);
+      camera.rotation.y = camYaw;
+      camera.rotation.x = camPitch;
+
+      for (const id in otherPlayers) {
+        const mesh = otherPlayers[id];
+        const target = mesh.userData.target;
+        if (target) {
+          mesh.position.x += (target.x - mesh.position.x) * 10 * dt;
+          mesh.position.z += (target.z - mesh.position.z) * 10 * dt;
+          const dx = target.x - mesh.position.x;
+          const dz = target.z - mesh.position.z;
+          if (Math.hypot(dx, dz) > 0.1) mesh.rotation.y = Math.atan2(dx, dz);
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    document.getElementById('play-btn').addEventListener('click', () => {
+      const nick = document.getElementById('nickname').value.trim() || 'Гравець';
+      joinServer('main', nick); 
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
